@@ -373,10 +373,14 @@
 
 {% macro obj_link(view, obj_id, display_text=None) %}
     {% if obj_id %}
-        {% set target = url_for(view ~ '.detail', id=obj_id) %}
-        <a href="{{ target }}" class="text-decoration-none">
+        {% if view in ('users', 'roles', 'clients') %}
             {{ display_text if display_text is not none else obj_id -}}
-        </a>
+        {% else %}
+            {% set target = url_for(view ~ '.detail', id=obj_id) %}
+            <a href="{{ target }}" class="text-decoration-none">
+                {{ display_text if display_text is not none else obj_id -}}
+            </a>
+        {% endif %}
     {%- endif %}
 {%- endmacro %}
 
