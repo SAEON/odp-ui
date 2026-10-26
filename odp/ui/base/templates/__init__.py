@@ -50,6 +50,9 @@ def init_app(app: Flask):
 
 
 class ButtonTheme(str, Enum):
+    def __str__(self) -> str:
+        return str(self.value)
+
     primary = 'primary'
     secondary = 'secondary'
     info = 'info'

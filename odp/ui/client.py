@@ -53,12 +53,12 @@ class ODPAnonClient(ODPClient):
     def __init__(
             self,
             api_url: str,
-            hydra_url: str,
+            auth_url: str,
             client_id: str,
             client_secret: str,
             scope: list[str],
     ) -> None:
-        super().__init__(api_url, hydra_url, client_id, client_secret, scope)
+        super().__init__(api_url, auth_url, client_id, client_secret, scope)
         self.cache = Cache(client_id)
 
     @staticmethod
@@ -91,14 +91,14 @@ class ODPUserClient(ODPBaseClient):
     def __init__(
             self,
             api_url: str,
-            hydra_url: str,
+            auth_url: str,
             client_id: str,
             client_secret: str,
             scope: list[str],
             cache: Redis,
             app: Flask,
     ) -> None:
-        super().__init__(api_url, hydra_url, client_id, client_secret, scope)
+        super().__init__(api_url, auth_url, client_id, client_secret, scope)
         self.cache = cache
         self.oauth = OAuth(
             app=app,
@@ -111,7 +111,7 @@ class ODPUserClient(ODPBaseClient):
             client_id=client_id,
             client_secret=client_secret,
             client_kwargs={'scope': ' '.join(scope)},
-            server_metadata_url=f'{hydra_url}/.well-known/openid-configuration',
+            server_metadata_url=f'{self.auth_url}/.well-known/openid-configuration',
         )
 
         app.add_url_rule('/oauth2/signup', endpoint='hydra.signup', view_func=self._signup)
@@ -168,7 +168,7 @@ class ODPUserClient(ODPBaseClient):
         return self.oauth.hydra.authorize_redirect(redirect_uri, mode='login')
 
     def _logged_in(self):
-        """Callback from Hydra after a successful login via the identity service.
+        """Callback from Keycloak after a successful login.
 
         Fetch and cache the token, user info and permissions, and log the user
         in to the app.
@@ -178,32 +178,22 @@ class ODPUserClient(ODPBaseClient):
 
         localuser = LocalUser(
             id=(user_id := userinfo['sub']),
-            name=userinfo['name'],
-            email=userinfo['email'],
-            verified=userinfo['email_verified'],
-            picture=userinfo['picture'],
-            role_ids=userinfo['roles'],
-            active=True,  # we'll only get to this point if the user is active
+            name=userinfo.get('name') or userinfo.get('email', ''),
+            email=userinfo.get('email', ''),
+            verified=userinfo.get('email_verified', False),
+            picture=userinfo.get('picture'),
+            role_ids=userinfo.get('roles', []),
+            active=True,
         )
 
-        self.cache.hset(self._cache_key(user_id, 'token'), mapping=token)
+        token_roles = set(userinfo.get('roles', []))
+        token_scopes = set(str(token.get('scope', '')).split())
+        effective_scopes = (token_roles & token_scopes) if (token_roles and token_scopes) else (token_roles | token_scopes)
+        user_permissions = {scope_id: '*' for scope_id in effective_scopes}
+
+        self.cache.hset(self._cache_key(user_id, 'token'), mapping={k: str(v) for k, v in token.items() if v is not None})
         self.cache.set(self._cache_key(user_id, 'user'), json.dumps(asdict(localuser)))
-
-        try:
-            # force use of the ODP API token endpoint, in case we are cliented to another API
-            token_data = self.get('/token/', api_url=config.ODP.API_URL)
-            user_permissions = token_data['permissions']
-            self.cache.set(self._cache_key(user_id, 'permissions'), json.dumps(user_permissions))
-
-        except ODPAPIError as e:
-            if e.status_code == 403:
-                # the client and/or role does not require knowledge of permissions
-                # so we continue without them
-                pass
-            else:
-                # something else went wrong; the user can try logging in again later
-                self.handle_error(e)
-                return redirect(url_for('home.index'))
+        self.cache.set(self._cache_key(user_id, 'permissions'), json.dumps(user_permissions))
 
         login_user(localuser)
 
@@ -214,14 +204,19 @@ class ODPUserClient(ODPBaseClient):
     def _logout(self):
         """Initiate logout.
 
-        Return a redirect to the Hydra endsession endpoint.
+        Return a redirect to the Keycloak OIDC end-session endpoint.
         """
         redirect_uri = url_for('hydra.logged_out', _external=True)
 
         if user_id := current_user.get_id():
             state_val = secrets.token_urlsafe()
             self.cache.set(self._cache_key(user_id, 'state'), state_val, ex=10)
-            url = f'{self.hydra_url}/oauth2/sessions/logout' \
+            logout_path = (
+                '/protocol/openid-connect/logout'
+                if '/realms/' in self.auth_url
+                else '/oauth2/sessions/logout'
+            )
+            url = f'{self.auth_url}{logout_path}' \
                   f'?id_token_hint={self.token.get("id_token")}' \
                   f'&post_logout_redirect_uri={redirect_uri}' \
                   f'&state={state_val}'
