@@ -122,7 +122,7 @@ def upload(id):
                 if response := api.handle_error(e):
                     return response
 
-            flash(f'Dataset uploaded successfully.', category='success')
+            flash('Dataset received. It will be copied to the SAEON repository shortly.', category='success')
 
         elif form.dataset_link.data:
             api_route = f'/submission/{id}/dataset_url'
