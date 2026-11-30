@@ -139,12 +139,14 @@ class ODPUserClient(ODPBaseClient):
             params: dict,
             headers: dict,
             stream: bool = False,
+            raw_data: bytes | None = None,
     ) -> requests.Response:
         """Send a request to the API with the user's access token."""
         return self.oauth.hydra.request(
             method,
             url,
             json=data,
+            data=raw_data,
             files=files,
             params=params,
             headers=headers,
