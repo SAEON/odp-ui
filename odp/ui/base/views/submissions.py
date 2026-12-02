@@ -1,4 +1,7 @@
+import math
+import os
 from pathlib import Path
+from urllib.parse import quote
 
 from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import current_user
@@ -109,13 +112,52 @@ def upload(id):
     if request.method == 'POST' and form.validate():
 
         if form.dataset.data:
-            api_route = f'/submission/{id}/upload'
+            file_storage = form.dataset.data
+            file_name = file_storage.filename
+            stream = file_storage.stream
+            stream.seek(0, os.SEEK_END)
+            file_size = stream.tell()
+            stream.seek(0)
+
+            chunk_size = 20 * 1024 * 1024  # 20 MiB
+            total_chunks = max(1, math.ceil(file_size / chunk_size))
 
             try:
+                init_resp = api.post(
+                    f'/submission/{id}/upload/init',
+                    data={
+                        'fileName': file_name,
+                        'fileSize': file_size,
+                        'chunkSize': chunk_size,
+                        'totalChunks': total_chunks,
+                    },
+                )
+                upload_id = init_resp['uploadId']
+                encoded_file_name = quote(file_name)
 
-                api.put_files(
-                    api_route,
-                    files={'file': (form.dataset.data.filename, form.dataset.data.stream)}
+                for chunk_index in range(total_chunks):
+                    chunk_offset = chunk_index * chunk_size
+                    chunk_bytes = stream.read(chunk_size)
+                    api.put_bytes(
+                        f'/submission/{id}/upload/chunk',
+                        content=chunk_bytes,
+                        headers={
+                            'x-upload-id': upload_id,
+                            'x-chunk-index': str(chunk_index),
+                            'x-total-chunks': str(total_chunks),
+                            'x-chunk-offset': str(chunk_offset),
+                            'x-file-name': encoded_file_name,
+                        },
+                    )
+
+                api.post(
+                    f'/submission/{id}/upload/complete',
+                    data={
+                        'uploadId': upload_id,
+                        'fileName': file_name,
+                        'fileSize': file_size,
+                        'totalChunks': total_chunks,
+                    },
                 )
 
             except ODPAPIError as e:
