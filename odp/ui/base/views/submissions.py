@@ -3,9 +3,10 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user
 
+from odp.config import config
 from odp.const import ODPScope
 from odp.const.db import SubmissionStatus
 from odp.lib.client import ODPAPIError
@@ -186,12 +187,38 @@ def upload(id):
 
         return redirect(url_for('.detail', id=id))
 
+    public_api_url = str(config.ODP.WEB.PUBLIC_API_URL or config.ODP.API_URL).rstrip('/')
+
     return render_template(
         'submission_data_upload.html',
         form=form,
         submission_id=id,
-        is_editing=is_editing
+        is_editing=is_editing,
+        public_api_url=public_api_url,
     )
+
+
+@bp.route('/<id>/upload/init', methods=['POST'])
+@api.view(ODPScope.SUBMISSION_WRITE)
+def upload_init(id):
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = api.post(f'/submission/{id}/upload/init', data=payload)
+        return jsonify(result)
+    except ODPAPIError as e:
+        return jsonify({'detail': e.error_detail}), e.status_code
+
+
+@bp.route('/<id>/upload/complete', methods=['POST'])
+@api.view(ODPScope.SUBMISSION_WRITE)
+def upload_complete(id):
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = api.post(f'/submission/{id}/upload/complete', data=payload)
+        flash('Dataset uploaded successfully.', category='success')
+        return jsonify({**result, 'redirectUrl': url_for('.detail', id=id)})
+    except ODPAPIError as e:
+        return jsonify({'detail': e.error_detail}), e.status_code
 
 
 @bp.route('/<id>/edit', methods=['GET', 'POST'])

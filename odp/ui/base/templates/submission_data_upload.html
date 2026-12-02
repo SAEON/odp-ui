@@ -21,6 +21,19 @@
                     </div>
                 {% endif %}
             </div>
+            <div class="col-6 m-auto">
+                <div id="upload-error" class="alert alert-danger d-none mt-3" role="alert"></div>
+                <div id="upload-progress-container" class="d-none mt-3">
+                    <div class="d-flex justify-content-between mb-1">
+                        <span id="upload-status-text">Preparing upload...</span>
+                        <span id="upload-percent-text">0%</span>
+                    </div>
+                    <div class="progress">
+                        <div id="upload-progress-bar" class="progress-bar progress-bar-striped progress-bar-animated"
+                             role="progressbar" style="width: 0%" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
+                    </div>
+                </div>
+            </div>
             <div class="row">
                 {{ render_form(form, submission, submit_target=url_for('.upload', id=submission_id), cancel_target=url_for('.detail', id=submission_id),file_upload=true) }}
             </div>
@@ -35,4 +48,131 @@
 
 {% block scripts %}
     {{ super() }}
+    <script>
+        (() => {
+            const CHUNK_SIZE = 20 * 1024 * 1024; // 20 MiB
+            const SUBMISSION_ID = {{ submission_id | tojson }};
+            const PUBLIC_API_URL = {{ public_api_url | tojson }};
+            const INIT_URL = {{ url_for('.upload_init', id=submission_id) | tojson }};
+            const COMPLETE_URL = {{ url_for('.upload_complete', id=submission_id) | tojson }};
+
+            const form = document.querySelector('form[enctype="multipart/form-data"]');
+            const fileInput = document.getElementById('dataset');
+            const linkInput = document.getElementById('dataset_link');
+            const progressContainer = document.getElementById('upload-progress-container');
+            const progressBar = document.getElementById('upload-progress-bar');
+            const statusText = document.getElementById('upload-status-text');
+            const percentText = document.getElementById('upload-percent-text');
+            const errorBox = document.getElementById('upload-error');
+
+            if (!form || !fileInput) return;
+
+            function showError(msg) {
+                errorBox.textContent = msg;
+                errorBox.classList.remove('d-none');
+            }
+
+            function setProgress(pct, label) {
+                progressContainer.classList.remove('d-none');
+                progressBar.style.width = `${pct}%`;
+                progressBar.setAttribute('aria-valuenow', String(pct));
+                percentText.textContent = `${pct}%`;
+                statusText.textContent = label;
+            }
+
+            function extractError(data, fallback) {
+                if (!data) return fallback;
+                if (typeof data.detail === 'string') return data.detail;
+                if (data.detail && typeof data.detail.detail === 'string') return data.detail.detail;
+                return fallback;
+            }
+
+            form.addEventListener('submit', async (event) => {
+                const file = fileInput.files && fileInput.files[0];
+                const hasLink = linkInput && linkInput.value.trim().length > 0;
+                if (!file || hasLink) {
+                    return; // Let normal form validation/submission handle links or empty submit
+                }
+
+                event.preventDefault();
+                errorBox.classList.add('d-none');
+
+                const submitBtn = form.querySelector('button[type="submit"], input[type="submit"]');
+                if (submitBtn) submitBtn.disabled = true;
+
+                try {
+                    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+                    setProgress(0, `Initializing upload (${file.name})...`);
+
+                    const initResp = await fetch(INIT_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            fileName: file.name,
+                            fileSize: file.size,
+                            chunkSize: CHUNK_SIZE,
+                            totalChunks,
+                        }),
+                    });
+                    const initData = await initResp.json().catch(() => ({}));
+                    if (!initResp.ok) {
+                        throw new Error(extractError(initData, `Failed to initialize upload (${initResp.status})`));
+                    }
+
+                    const uploadId = initData.uploadId;
+                    const chunkUrl = `${PUBLIC_API_URL}/submission/${SUBMISSION_ID}/upload/chunk`;
+                    const encodedFileName = encodeURIComponent(file.name);
+
+                    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+                        const start = chunkIndex * CHUNK_SIZE;
+                        const end = Math.min(start + CHUNK_SIZE, file.size);
+                        const chunkBlob = file.slice(start, end);
+
+                        setProgress(
+                            Math.round((chunkIndex / totalChunks) * 100),
+                            `Uploading chunk ${chunkIndex + 1} of ${totalChunks}...`
+                        );
+
+                        const chunkResp = await fetch(chunkUrl, {
+                            method: 'PUT',
+                            headers: {
+                                'Content-Type': 'application/octet-stream',
+                                'x-upload-id': uploadId,
+                                'x-chunk-index': String(chunkIndex),
+                                'x-total-chunks': String(totalChunks),
+                                'x-chunk-offset': String(start),
+                                'x-file-name': encodedFileName,
+                            },
+                            body: chunkBlob,
+                        });
+                        if (!chunkResp.ok) {
+                            const errData = await chunkResp.json().catch(() => ({}));
+                            throw new Error(extractError(errData, `Chunk ${chunkIndex + 1} failed (${chunkResp.status})`));
+                        }
+                    }
+
+                    setProgress(100, 'Finalizing and queuing dataset...');
+                    const completeResp = await fetch(COMPLETE_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            uploadId,
+                            fileName: file.name,
+                            fileSize: file.size,
+                            totalChunks,
+                        }),
+                    });
+                    const completeData = await completeResp.json().catch(() => ({}));
+                    if (!completeResp.ok) {
+                        throw new Error(extractError(completeData, `Failed to complete upload (${completeResp.status})`));
+                    }
+
+                    window.location.href = completeData.redirectUrl;
+                } catch (err) {
+                    showError(err.message || 'Dataset upload failed.');
+                    if (submitBtn) submitBtn.disabled = false;
+                }
+            });
+        })();
+    </script>
 {% endblock %}
