@@ -187,7 +187,11 @@ def upload(id):
 
         return redirect(url_for('.detail', id=id))
 
-    public_api_url = str(config.ODP.WEB.PUBLIC_API_URL or config.ODP.API_URL).rstrip('/')
+    public_api_url = str(
+        config.ODP.PUBLIC_API_URL
+        or os.environ.get('ODP_WEB_PUBLIC_API_URL')
+        or config.ODP.API_URL
+    ).rstrip('/')
 
     return render_template(
         'submission_data_upload.html',
